@@ -1,0 +1,31 @@
+# InventoryFlow.UI targets net8.0-windows and enables Windows Forms.
+# A plain `dotnet build` on Linux fails with NETSDK1100, so this job runs on Windows.
+
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Restore and build
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore
+        run: dotnet restore InventoryFlow.sln
+
+      - name: Build
+        run: dotnet build InventoryFlow.sln --configuration Release --no-restore

@@ -1,218 +1,162 @@
 # InventoryFlow
 
-A Windows Forms-based inventory management system built with .NET 8, Entity Framework Core, and a clean layered architecture.
+InventoryFlow is a Windows Forms desktop application for keeping a product list, recording sales, and storing customers. It uses .NET 8, Entity Framework Core, and FluentValidation, split across four projects.
 
-## 📋 Overview
+The application runs on Windows. It stores data in SQL Server LocalDB.
 
-InventoryFlow is a desktop application for managing products, sales, and customers. It features a 4-layer architecture with clear separation of concerns, validation, and Excel reporting capabilities.
+## Tech stack
 
-## 🏗️ Architecture
+| Piece | Used for |
+| --- | --- |
+| .NET 8 | `InventoryFlow.UI` targets `net8.0-windows`. The other projects target `net8.0`. |
+| Windows Forms | Desktop UI (`UseWindowsForms` is enabled on the UI project). |
+| Entity Framework Core 8.0.0 (SQL Server provider) | Repositories, `InventoryContext`, and the migrations under `InventoryFlow.DataAccess/Migrations`. |
+| SQL Server LocalDB | Database `InventoryFlowDB` on `(localdb)\MSSQLLocalDB`. |
+| FluentValidation 12.1.1 | Input rules in the business project. |
+| ClosedXML 0.105.0 | Excel export of the product grid. |
 
-The application follows a strict 4-layer architecture:
+Nullable reference types and implicit usings are enabled on every project. Package versions above are the ones in the project files.
+
+## What the application does
+
+### Products
+
+The main window (`MainForm`) lists products joined to their category. Each row is a `ProductDetailDto`: product id, name, category name, unit price, and stock.
+
+From that window you can:
+
+- Add a product, or update the selected product, in `ProductForm`.
+- Delete the selected product after a confirmation prompt.
+- Filter the grid by product name. An empty search box loads the full list. A non-empty value calls `GetProductDetailsByName`, which keeps rows whose name contains the text (`string.Contains` in the EF query). Case sensitivity follows the SQL Server collation.
+- Export the rows currently shown in the grid to an `.xlsx` file. The workbook sheet is named `Products` and has columns ID, Product Name, Category, Unit Price, and Stock Amount. An empty grid shows "No data to export!".
+
+Saving a product requires a category, a name of at least 2 characters, a unit price greater than 0, and a stock amount that is not negative. When the selected category id is `1`, the unit price must be at least 10. New products get `AddedDate` set to the current time. Updates do not change `AddedDate`.
+
+The product grid is an inner join from products to categories, so a product appears only when its `CategoryId` matches a category row.
+
+### Sales
+
+`SalesForm` records a sale and lists past sales.
+
+- You pick a product, enter a quantity of at least 1, and optionally pick a customer.
+- The customer list starts with a walk-in entry (`Id` 0, first name "Walk-in"). Choosing it stores `CustomerId` as null. Sale history shows that as "Walk-in Customer".
+- `StockPolicy` loads the product, refuses the sale when quantity is greater than the current stock, and subtracts the quantity from stock.
+- `PricingPolicy` sets `TotalPrice` to unit price times quantity and sets the sale date to the current time.
+- The history grid is a `SaleDetailDto`: sale id, product name, category name, customer name, quantity, unit price, total price, and date.
+- The form sums `TotalPrice` and shows it as "Total Revenue".
+
+Sales history is not exported to Excel. Export covers the product grid only.
+
+### Customers
+
+`CustomerForm` lists customers and can add, update, and delete them. Fields are first name, last name, email, and phone. First and last name are required. Email is checked with FluentValidation's email rule only when it is not empty. New customers get `RegisteredDate` set to the current time. Updates keep the existing registered date.
+
+### Categories
+
+The product form fills a category dropdown from `ICategoryService.GetAll()` and shows category names. The screens do not add, edit, or delete categories.
+
+`ICategoryService.Add` and `IProductService.GetProductsByCategory` exist in the business project. None of the forms call them. `GetProductsByProductName` (an ordinal ignore-case `Contains` on the product name) is also unused by the UI; the screen uses `GetProductDetailsByName` instead.
+
+Migrations do not insert categories. Add at least one category before saving a product. See [Database](#database).
+
+## Project structure
 
 ```
-InventoryFlow.Entities      → Domain models and DTOs
-InventoryFlow.DataAccess    → EF Core repositories and database context
-InventoryFlow.Business      → Business logic, validation, and services
-InventoryFlow.UI            → WinForms user interface
+InventoryFlow.sln
+InventoryFlow.Entities/          Marker interface, entities, and DTOs
+  Abstract/IEntity.cs
+  Concrete/                      Product, Category, Customer, Sale
+  DTOs/                          ProductDetailDto, SaleDetailDto
+InventoryFlow.DataAccess/        EF Core persistence
+  Abstract/                      IEntityRepository and per-entity DAL interfaces
+  Concrete/EntityFramework/      InventoryContext, EfEntityRepositoryBase, Ef*Dal
+  Migrations/                    SQL Server migrations, including InventoryFlowDB schema
+InventoryFlow.Business/          Services and rules
+  Abstract/                      IProductService, ICategoryService, ISaleService, ICustomerService
+  Concrete/                      ProductManager, CategoryManager, SaleManager, CustomerManager
+  Commands/                      AddProductCommand, SellProductCommand
+  Handlers/                      SellProductCommandHandler
+  Policies/                      StockPolicy, PricingPolicy, CustomerLinkPolicy
+  ValidationRules/               FluentValidation validators
+  Utilities/ValidationTool.cs    Throws the first validation error
+  DependencyResolvers/           InstanceFactory
+InventoryFlow.UI/                Windows Forms application
+  Forms/                         MainForm, ProductForm, SalesForm, CustomerForm
+  Presentation/                  Presenters used by the product and sales screens
+  Reports/ExcelReporter.cs       ClosedXML product export
+  Program.cs                     Starts MainForm
 ```
 
-### Key Principles
+There is no test project.
 
-- **Thin UI Layer**: Forms communicate only with Business services, never directly with Data Access Layer (DAL)
-- **Manual Dependency Resolution**: Uses `InstanceFactory` instead of a DI container
-- **Validation First**: FluentValidation rules enforced before any persistence
-- **Fresh Context Pattern**: Each repository operation creates a new `DbContext` instance
+### How a call moves through the layers
 
-## 🚀 Getting Started
+Forms do not use the data-access classes directly. `InstanceFactory` constructs each service with its EF repository. Sale creation also receives `StockPolicy`, `PricingPolicy`, and `CustomerLinkPolicy`. There is no dependency-injection container.
 
-### Prerequisites
+- `MainForm` and `ProductForm` go through presenters. Product save builds an `AddProductCommand`.
+- `SalesForm` builds a `SellProductCommand`. `SellProductCommandHandler` validates it and calls `ISaleService.Add`.
+- `CustomerForm` calls `ICustomerService` directly.
 
-- .NET 8 SDK
-- SQL Server LocalDB (or SQL Server instance)
-- Windows OS (for WinForms)
+`EfEntityRepositoryBase` opens a new `InventoryContext` for each add, update, delete, get, and get-all call, then disposes it. `Product.UnitPrice` and `Sale.TotalPrice` are mapped as `decimal(18,2)`.
 
-### Building the Project
+`ValidationTool` runs a FluentValidation validator and throws a `ValidationException` with the first error message.
+
+## Prerequisites
+
+- Windows. The UI is a `WinExe` Windows Forms app.
+- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
+- SQL Server Express LocalDB, with the default instance name `MSSQLLocalDB`. Visual Studio installs this with the Data storage and processing workload.
+- For applying migrations from the command line, the `dotnet-ef` global tool at version 8.0.0 (the same major version as the EF Core packages).
+
+Visual Studio 2022 can open `InventoryFlow.sln`. The repository also includes a VS Code build task and a launch configuration that point at the UI project. Launching the app still requires Windows.
+
+## Build and run
+
+From the repository root:
 
 ```bash
-# Build the solution
 dotnet build InventoryFlow.sln
-```
-
-### Running the Application
-
-```bash
 dotnet run --project InventoryFlow.UI/InventoryFlow.UI.csproj
 ```
 
-### Database Setup
+On Linux, that build fails with `NETSDK1100` because `InventoryFlow.UI` targets Windows. Setting `EnableWindowsTargeting=true` compiles the solution, but it does not make the WinForms app runnable on Linux. Continuous integration uses `windows-latest` so a normal restore and build is enough. See [Continuous integration](#continuous-integration).
 
-The application uses SQL Server LocalDB with database name `InventoryFlowDB`.
+## Database
 
-#### Apply Migrations
+`InventoryContext.OnConfiguring` uses this connection string:
+
+```text
+Data Source=(localdb)\MSSQLLocalDB;Initial Catalog=InventoryFlowDB;Integrated Security=True;TrustServerCertificate=True
+```
+
+The string is compiled into the data-access project. Changing the server or database name means editing `InventoryFlow.DataAccess/Concrete/EntityFramework/InventoryContext.cs`.
+
+Migrations are already in the repository. On Windows, from the repository root:
 
 ```bash
-# Create a new migration (from repository root)
-dotnet ef migrations add <MigrationName> --project InventoryFlow.DataAccess --startup-project InventoryFlow.UI
-
-# Update the database
+dotnet tool install --global dotnet-ef --version 8.0.0
 dotnet ef database update --project InventoryFlow.DataAccess --startup-project InventoryFlow.UI
 ```
 
-## 📁 Project Structure
-
-### InventoryFlow.Entities
-
-Contains domain models and Data Transfer Objects (DTOs):
-
-- **Concrete**: Entity models (`Product`, `Category`, `Sale`, `Customer`)
-- **DTOs**: View models for UI binding (`ProductDetailDto`, `SaleDetailDto`)
-
-### InventoryFlow.DataAccess
-
-Handles data persistence with Entity Framework Core:
-
-- **Abstract**: Repository interfaces (`IProductDal`, `ICategoryDal`, etc.)
-- **Concrete/EntityFramework**: EF Core implementations
-  - `InventoryContext`: DbContext configuration
-  - `EfEntityRepositoryBase<T>`: Generic repository base class
-  - Entity-specific DALs with custom queries and projections
-
-### InventoryFlow.Business
-
-Business logic layer with services and validation:
-
-- **Abstract**: Service interfaces (`IProductService`, `ISaleService`, etc.)
-- **Concrete**: Service implementations (managers)
-- **ValidationRules**: FluentValidation validators
-- **Utilities**: `ValidationTool` for executing validation
-- **Policies**: Business rules (`StockPolicy`, `PricingPolicy`, `CustomerLinkPolicy`)
-- **DependencyResolvers**: `InstanceFactory` for manual dependency wiring
-
-### InventoryFlow.UI
-
-Windows Forms application:
-
-- **Forms**: Product, Category, Sale, and Customer management forms
-- **Reports**: `ExcelReporter` using ClosedXML for Excel exports
-
-## ✨ Features
-
-### Product Management
-- Add, update, and delete products
-- Category assignment
-- Stock quantity tracking
-- Unit price management
-- Search products by name (case-insensitive)
-- View detailed product information with category
-
-### Sales Management
-- Record sales with automatic stock deduction
-- Support for walk-in customers (no customer assignment required)
-- Automatic total price calculation
-- Sales history with product and customer details
-- Excel export for sales data
-
-### Customer Management
-- Add, update, and delete customers
-- Customer contact information
-- Link customers to sales transactions
-
-### Category Management
-- Organize products by categories
-- Category-based product filtering
-
-### Reporting
-- Excel export functionality using ClosedXML
-- Auto-fitted columns for better readability
-- Support for exporting various data types
-
-## 🔧 Technology Stack
-
-- **.NET 8**: Target framework
-- **Windows Forms**: Desktop UI framework
-- **Entity Framework Core**: ORM for data access
-- **SQL Server LocalDB**: Database engine
-- **FluentValidation**: Input validation
-- **ClosedXML**: Excel generation
-
-## 💡 Design Patterns & Conventions
-
-### Service Layer Pattern
-Business logic encapsulated in service classes (managers) that implement service interfaces.
-
-### Repository Pattern
-Data access abstracted through repository interfaces with EF Core implementations.
-
-### DTO Pattern
-Separate DTOs for complex queries with joined data to optimize UI binding.
-
-### Validation Pattern
-All business operations validated using FluentValidation before persistence. Validation errors thrown as exceptions with meaningful messages.
-
-### Data Conventions
-- `decimal` type for monetary values (configured as `decimal(18,2)` in database)
-- `int` for quantities
-- Business layer sets timestamps (`AddedDate`, `Date`)
-- DAL remains free of business logic
-
-### Dependency Resolution
-`InstanceFactory` provides fully configured service instances:
-```csharp
-var productService = InstanceFactory.GetProductService();
-```
-
-## 🔐 Key Implementation Details
-
-### Stock Management
-- Sales automatically decrement product stock
-- Stock validation enforced before sale completion
-- Insufficient stock prevents sale transaction
-
-### Customer Handling
-- Sales support optional customer assignment
-- `CustomerId = null` represents walk-in customers
-- UI displays "Walk-in Customer" for anonymous sales
-
-### Search Functionality
-- Product search uses case-insensitive matching
-- Category filtering available in product views
-- LINQ `.Contains()` method used in DAL for name searches
-
-### Database Context
-- Fresh `DbContext` instance per repository operation
-- Connection string: `(localdb)\MSSQLLocalDB`
-- Database name: `InventoryFlowDB`
-- Integrated Security with TrustServerCertificate
-
-## 📝 Development Guidelines
-
-### Adding a New Feature
-
-1. **Define the entity** in `InventoryFlow.Entities/Concrete`
-2. **Create DAL interface** in `InventoryFlow.DataAccess/Abstract`
-3. **Implement EF DAL** in `InventoryFlow.DataAccess/Concrete/EntityFramework`
-4. **Create service interface** in `InventoryFlow.Business/Abstract`
-5. **Implement manager** in `InventoryFlow.Business/Concrete`
-6. **Add validator** in `InventoryFlow.Business/ValidationRules`
-7. **Register in `InstanceFactory`** for dependency resolution
-8. **Create/update UI forms** in `InventoryFlow.UI`
-
-### Running Migrations
-
-Always run migration commands from the repository root:
+Further migration commands use the same projects:
 
 ```bash
-# Add a new migration
-dotnet ef migrations add <MigrationName> --project InventoryFlow.DataAccess --startup-project InventoryFlow.UI
-
-# Apply migrations to database
-dotnet ef database update --project InventoryFlow.DataAccess --startup-project InventoryFlow.UI
-
-# Remove last migration (if not applied)
+dotnet ef migrations add <Name> --project InventoryFlow.DataAccess --startup-project InventoryFlow.UI
 dotnet ef migrations remove --project InventoryFlow.DataAccess --startup-project InventoryFlow.UI
 ```
 
-## 📄 License
+`database update` creates `InventoryFlowDB` when it does not exist. The schema has no seed data. Insert a category before using the product form, for example in SQL Server:
 
-This project is available for educational and reference purposes.
+```sql
+INSERT INTO Categories (Name) VALUES (N'General');
+```
+
+Category names validated through `CategoryValidator` must be at least 3 characters. The UI never calls that validator; it only applies if something calls `ICategoryService.Add`.
+
+## Continuous integration
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml) runs on `windows-latest` for pushes to `main` and for pull requests. It installs the .NET 8 SDK, restores `InventoryFlow.sln`, and builds the Release configuration. The solution has no tests, so the workflow does not run a test step.
+
+## License
+
+InventoryFlow is released under the MIT License. Copyright (c) 2025 Ferdi Kanat. See [LICENSE](LICENSE).
